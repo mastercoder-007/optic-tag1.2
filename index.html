@@ -1,0 +1,2277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>OPTIC TAG v1.2 // Low-Lag AI Camera Arena</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
+
+  <!-- MQTT.js v5 Browser Bundle -->
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+
+  <!-- TensorFlow.js & COCO-SSD -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <style>
+    :root {
+      --bg-base: #070a0f;
+      --hud-bg: rgba(10, 14, 22, 0.78);
+      --hud-border: rgba(255, 255, 255, 0.14);
+      --accent-cyan: #00f0ff;
+      --accent-emerald: #10b981;
+      --accent-amber: #ffb020;
+      --accent-red: #ff2a4b;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: var(--bg-base);
+      color: #f1f5f9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      overflow-x: hidden;
+      touch-action: manipulation;
+    }
+
+    .font-mono-num {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .no-select {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* ZERO backdrop-filter over live video so Android mobile GPUs never drop frames */
+    .hud-panel {
+      background: var(--hud-bg);
+      border: 1px solid var(--hud-border);
+    }
+
+    /* Hardware-composited fullscreen camera feed */
+    #camera-video {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: translateZ(0);
+      will-change: transform;
+      background: #05070b;
+      z-index: 1;
+    }
+
+    #camera-video.mirrored {
+      transform: scaleX(-1) translateZ(0);
+    }
+
+    #overlay-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      transform: translateZ(0);
+      z-index: 5;
+    }
+
+    /* Center Dynamic Tactical Crosshair */
+    #crosshair-wrap {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) translateZ(0);
+      pointer-events: none;
+      z-index: 12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    @keyframes reticlePulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.08); }
+    }
+
+    #reticle-ring {
+      border-radius: 9999px;
+      border: 2px solid rgba(0, 240, 255, 0.85);
+      box-shadow: 0 0 12px rgba(0, 240, 255, 0.3);
+      transition: width 100ms ease, height 100ms ease, border-color 80ms ease, transform 60ms ease;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #reticle-ring.locked {
+      border-color: var(--accent-red);
+      box-shadow: 0 0 18px rgba(255, 42, 75, 0.75);
+      animation: reticlePulse 360ms ease-in-out infinite;
+    }
+
+    #reticle-ring.headshot-lock {
+      border-color: var(--accent-amber);
+      box-shadow: 0 0 22px rgba(255, 176, 32, 0.85);
+      animation: reticlePulse 280ms ease-in-out infinite;
+    }
+
+    #reticle-ring.recoil {
+      transform: scale(1.22);
+    }
+
+    #reticle-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 9999px;
+      background: var(--accent-cyan);
+    }
+
+    #reticle-ring.locked #reticle-dot {
+      background: var(--accent-red);
+    }
+
+    #reticle-ring.headshot-lock #reticle-dot {
+      background: var(--accent-amber);
+    }
+
+    /* X Hit Marker */
+    @keyframes hitMarkerPop {
+      0% { opacity: 1; transform: translate(-50%, -50%) scale(0.8); }
+      45% { opacity: 1; transform: translate(-50%, -50%) scale(1.18); }
+      100% { opacity: 0; transform: translate(-50%, -50%) scale(1.32); }
+    }
+
+    #hit-marker {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 15;
+      opacity: 0;
+    }
+
+    #hit-marker.pop {
+      animation: hitMarkerPop 240ms ease-out forwards;
+    }
+
+    /* Giant Ergonomic Thumb Fire Trigger */
+    #btn-fire {
+      width: 96px;
+      height: 96px;
+      border-radius: 9999px;
+      background: radial-gradient(circle at 35% 30%, rgba(0, 240, 255, 0.25), rgba(10, 14, 22, 0.9) 70%);
+      border: 3px solid var(--accent-cyan);
+      box-shadow: 0 0 20px rgba(0, 240, 255, 0.25);
+      touch-action: none;
+      transition: transform 50ms ease, border-color 80ms ease;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #btn-fire.firing {
+      transform: scale(0.92);
+      border-color: #ffffff;
+      box-shadow: 0 0 30px rgba(0, 240, 255, 0.65);
+    }
+
+    #btn-fire.locked-target {
+      border-color: var(--accent-red);
+      box-shadow: 0 0 24px rgba(255, 42, 75, 0.55);
+    }
+
+    #btn-fire.locked-headshot {
+      border-color: var(--accent-amber);
+      box-shadow: 0 0 26px rgba(255, 176, 32, 0.65);
+    }
+
+    #btn-fire.reloading {
+      border-color: var(--accent-amber);
+    }
+
+    #btn-fire.disabled-gun {
+      border-color: #475569;
+      opacity: 0.45;
+      pointer-events: none;
+    }
+
+    /* Muzzle Flash Ring */
+    @keyframes muzzleRing {
+      0% { opacity: 0.9; transform: scale(1); }
+      100% { opacity: 0; transform: scale(1.6); }
+    }
+
+    #muzzle-ring {
+      position: absolute;
+      inset: -4px;
+      border-radius: 9999px;
+      border: 3px solid var(--accent-amber);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    #muzzle-ring.flash {
+      animation: muzzleRing 140ms ease-out forwards;
+    }
+
+    /* Full-Screen Incoming Damage Red Vignette */
+    @keyframes damageVignette {
+      0% { opacity: 0.9; }
+      100% { opacity: 0; }
+    }
+
+    #damage-flash {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 80;
+      opacity: 0;
+      background: radial-gradient(circle at center, transparent 30%, rgba(255, 42, 75, 0.92) 100%);
+    }
+
+    #damage-flash.active {
+      animation: damageVignette 420ms ease-out forwards;
+    }
+  </style>
+</head>
+<body class="bg-[#070a0f] text-slate-100 antialiased">
+
+  <!-- Full-screen red damage flash -->
+  <div id="damage-flash"></div>
+
+  <!-- Toast notifications (never uses alert/confirm) -->
+  <div id="toast-wrap" class="fixed top-20 left-1/2 -translate-x-1/2 z-[120] w-[90%] max-w-xs flex flex-col gap-1.5 pointer-events-none"></div>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 1: START / HOME SCREEN                                           -->
+  <!-- ===================================================================== -->
+  <div id="view-home" class="min-h-[100dvh] w-full max-w-md mx-auto px-4 py-5 flex flex-col justify-between gap-4">
+    <div class="space-y-4">
+      <!-- Header -->
+      <header class="flex items-center justify-between gap-2 pt-1">
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-2xl font-black tracking-tight text-white">OPTIC <span class="text-[#00f0ff]">TAG</span></h1>
+            <span class="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-mono-num font-black text-emerald-300">v1.2 TRACK</span>
+          </div>
+          <p class="text-[11px] font-mono-num text-slate-400 tracking-wider">LOW-LAG AI CAMERA SCOPE</p>
+        </div>
+        <button id="btn-relay-pill" onclick="cycleRelayPref()"
+          class="px-3 py-1.5 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-mono-num font-bold text-[#00f0ff] flex items-center gap-1.5 active:scale-95 transition">
+          <span id="relay-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="relay-pill-text">PROBING...</span>
+        </button>
+      </header>
+
+      <!-- Operator Callsign -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+        <label for="input-callsign" class="block text-[11px] font-mono-num uppercase tracking-wider text-slate-400 mb-1.5">Operator Callsign</label>
+        <input id="input-callsign" type="text" maxlength="12" placeholder="VIPER"
+          class="w-full bg-[#070a0f] border border-slate-700 rounded-xl px-3.5 py-2.5 text-base font-extrabold tracking-wide text-white uppercase focus:outline-none focus:border-[#00f0ff]" />
+      </div>
+
+      <!-- Multiplayer Host / Join -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-mono-num uppercase tracking-wider text-slate-400">Multiplayer Arena</span>
+          <span id="host-relay-hint" class="text-[10px] font-mono-num text-slate-400">AUTO RELAY</span>
+        </div>
+
+        <button onclick="hostNewRoom()"
+          class="w-full py-3.5 rounded-xl bg-[#00f0ff] text-[#070a0f] font-black text-sm tracking-wider uppercase shadow-lg shadow-[#00f0ff]/20 active:scale-[0.98] transition">
+          HOST MATCH
+        </button>
+
+        <div class="flex gap-2 pt-1">
+          <input id="input-room-code" type="text" maxlength="5" placeholder="E4829"
+            class="flex-1 min-w-0 bg-[#070a0f] border border-slate-700 rounded-xl px-3 py-3 text-lg font-mono-num font-black tracking-[0.22em] text-[#00f0ff] uppercase text-center focus:outline-none focus:border-[#00f0ff]" />
+          <button onclick="joinExistingRoom()"
+            class="px-5 py-3 rounded-xl bg-white text-[#070a0f] font-black text-sm tracking-wider uppercase active:scale-[0.98] transition shrink-0">
+            JOIN
+          </button>
+        </div>
+      </div>
+
+      <!-- Solo AI Practice -->
+      <button onclick="startSoloPractice()"
+        class="w-full py-3.5 rounded-2xl bg-slate-900 border border-[#ffb020]/50 text-[#ffb020] font-extrabold text-sm tracking-wider uppercase active:scale-[0.98] transition flex items-center justify-center gap-2">
+        <span>SOLO AI PRACTICE</span>
+        <span class="text-[10px] font-mono-num px-2 py-0.5 rounded bg-[#ffb020]/15">1 PHONE</span>
+      </button>
+
+      <!-- Armory Preview -->
+      <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-3.5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">Armory Loadout</span>
+          <span class="text-[10px] font-mono-num text-[#00f0ff]">2 ACTIVE · 2 SLOTS</span>
+        </div>
+        <div id="home-armory-grid" class="grid grid-cols-2 gap-2"></div>
+      </div>
+    </div>
+
+    <div class="pb-1 text-center text-[10px] font-mono-num text-slate-500">
+      640p 30FPS CAM · TINY AI CROP · LERP 60FPS OVERLAY
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 2: MULTIPLAYER LOBBY                                             -->
+  <!-- ===================================================================== -->
+  <div id="view-lobby" class="hidden min-h-[100dvh] w-full max-w-md mx-auto px-4 py-4 flex flex-col gap-3">
+    <!-- Top Bar -->
+    <div class="flex items-center justify-between">
+      <button onclick="leaveRoom()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono-num font-bold text-slate-300 active:scale-95">
+        ← LEAVE
+      </button>
+      <div class="flex items-center gap-1.5">
+        <button onclick="runPingPeers()" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700 text-[10px] font-mono-num font-bold text-slate-200 active:scale-95">
+          PING
+        </button>
+        <button onclick="sendTestHitSignal()" class="px-2.5 py-1 rounded-full bg-slate-900 border border-[#ff2a4b]/50 text-[10px] font-mono-num font-bold text-[#ff2a4b] active:scale-95">
+          TEST HIT
+        </button>
+        <div id="lobby-net-pill" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700 text-[10px] font-mono-num font-bold text-amber-400">
+          CONNECTING
+        </div>
+      </div>
+    </div>
+
+    <!-- Room Code + Invite Link -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 text-center space-y-2.5">
+      <div class="text-[10px] font-mono-num uppercase tracking-[0.2em] text-slate-400">ROOM CODE</div>
+      <div id="lobby-room-code" class="text-4xl font-mono-num font-black tracking-[0.25em] text-[#00f0ff]">-----</div>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="copyRoomCode()" class="py-2 rounded-xl bg-[#070a0f] border border-slate-700 text-xs font-mono-num font-bold text-slate-200 active:scale-95">
+          COPY CODE
+        </button>
+        <button onclick="copyInviteLink()" class="py-2 rounded-xl bg-[#00f0ff]/15 border border-[#00f0ff]/50 text-xs font-mono-num font-bold text-[#00f0ff] active:scale-95">
+          COPY INVITE LINK
+        </button>
+      </div>
+    </div>
+
+    <!-- Outfit Signature (For 3+ Player Zero-Prop Identification) -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <div class="text-[11px] font-mono-num uppercase tracking-wider text-slate-300 font-bold">Outfit Signature (3+ Players)</div>
+          <div class="text-[10px] text-slate-400">1v1 skips pixel reads for max FPS.</div>
+        </div>
+        <button onclick="openShirtSampler()" class="px-2.5 py-1.5 rounded-lg bg-[#00f0ff]/15 border border-[#00f0ff]/50 text-[10px] font-mono-num font-bold text-[#00f0ff] shrink-0 active:scale-95">
+          SAMPLE SHIRT
+        </button>
+      </div>
+      <div id="outfit-swatches" class="grid grid-cols-4 gap-1.5"></div>
+    </div>
+
+    <!-- Match Rules -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <span class="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">Match Rules</span>
+        <span id="lobby-role-tag" class="text-[10px] font-mono-num px-2 py-0.5 rounded bg-[#00f0ff]/15 text-[#00f0ff] font-bold">HOST</span>
+      </div>
+
+      <!-- FFA vs TDM -->
+      <div class="grid grid-cols-2 gap-1.5 bg-[#070a0f] p-1 rounded-xl border border-slate-800">
+        <button id="btn-mode-ffa" onclick="setGameMode('ffa')" class="py-2 rounded-lg font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]">
+          FREE-FOR-ALL
+        </button>
+        <button id="btn-mode-tdm" onclick="setGameMode('tdm')" class="py-2 rounded-lg font-mono-num text-[11px] font-bold text-slate-400">
+          TEAM DEATHMATCH
+        </button>
+      </div>
+
+      <!-- Team Picker (Visible only in TDM) -->
+      <div id="tdm-team-picker" class="hidden grid grid-cols-2 gap-1.5">
+        <button id="btn-team-red" onclick="selectTeam('red')" class="py-1.5 rounded-lg border border-[#ff2a4b]/60 bg-[#ff2a4b]/20 text-[#ff2a4b] font-mono-num text-[11px] font-black">
+          JOIN RED TEAM
+        </button>
+        <button id="btn-team-blue" onclick="selectTeam('blue')" class="py-1.5 rounded-lg border border-[#00f0ff]/60 bg-[#00f0ff]/15 text-[#00f0ff] font-mono-num text-[11px] font-black">
+          JOIN BLUE TEAM
+        </button>
+      </div>
+
+      <!-- Starting HP -->
+      <div class="flex items-center justify-between gap-2 bg-[#070a0f] border border-slate-800 rounded-xl p-2">
+        <span class="text-[10px] font-mono-num text-slate-400 pl-1">START HP</span>
+        <div class="flex gap-1.5">
+          <button onclick="setStartHp(3)" data-hp="3" class="hp-opt-btn px-3 py-1 rounded-lg font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]">3 HP</button>
+          <button onclick="setStartHp(5)" data-hp="5" class="hp-opt-btn px-3 py-1 rounded-lg font-mono-num text-[11px] font-bold bg-slate-800 text-slate-300">5 HP</button>
+          <button onclick="setStartHp(10)" data-hp="10" class="hp-opt-btn px-3 py-1 rounded-lg font-mono-num text-[11px] font-bold bg-slate-800 text-slate-300">10 HP</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Player Roster -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2 flex-1">
+      <div class="flex items-center justify-between">
+        <span class="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">Operators in Lobby</span>
+        <span id="lobby-player-count" class="text-xs font-mono-num font-bold text-[#00f0ff]">1</span>
+      </div>
+      <div id="lobby-player-list" class="space-y-1.5"></div>
+    </div>
+
+    <!-- Start / Waiting -->
+    <div class="pb-2">
+      <button id="btn-start-match" onclick="hostStartMatch()"
+        class="w-full py-4 rounded-2xl bg-[#00f0ff] text-[#070a0f] font-black text-base tracking-wider uppercase shadow-lg shadow-[#00f0ff]/20 active:scale-[0.98] transition">
+        START MATCH
+      </button>
+      <div id="guest-waiting-box" class="hidden w-full py-4 rounded-2xl bg-slate-900 border border-slate-800 text-center text-xs font-mono-num text-slate-400">
+        WAITING FOR HOST TO START MATCH...
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- SHIRT COLOR SAMPLER MODAL                                             -->
+  <!-- ===================================================================== -->
+  <div id="modal-sampler" class="hidden fixed inset-0 z-[100] bg-black/95 flex flex-col items-center justify-center p-4 gap-4">
+    <div class="text-center space-y-1">
+      <div class="text-xs font-mono-num uppercase tracking-widest text-[#00f0ff]">OUTFIT SAMPLER</div>
+      <div class="text-sm text-slate-300">Point the box at your shirt and tap CAPTURE</div>
+    </div>
+    <div class="relative w-64 h-64 rounded-2xl overflow-hidden border-2 border-[#00f0ff] bg-black">
+      <video id="sampler-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+      <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 border-2 border-[#ffb020] rounded-lg pointer-events-none"></div>
+    </div>
+    <div class="flex gap-3 w-64">
+      <button onclick="closeShirtSampler()" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-200 font-bold text-xs uppercase">CANCEL</button>
+      <button onclick="captureShirtSample()" class="flex-1 py-3 rounded-xl bg-[#00f0ff] text-[#070a0f] font-black text-xs uppercase">CAPTURE</button>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 3: PORTRAIT CAMERA SCOPE HUD (100dvh, ZERO SCROLL, ZERO BLUR)    -->
+  <!-- ===================================================================== -->
+  <div id="view-hud" class="hidden fixed inset-0 w-full h-[100dvh] overflow-hidden no-select bg-black">
+    <!-- Hardware-composited Live Camera Stream -->
+    <video id="camera-video" autoplay playsinline muted></video>
+
+    <!-- 60fps LERP Interpolated AI Overlay Canvas -->
+    <canvas id="overlay-canvas"></canvas>
+
+    <!-- Center Dynamic Tactical Reticle -->
+    <div id="crosshair-wrap">
+      <div id="reticle-ring" style="width: 72px; height: 72px;">
+        <div id="reticle-dot"></div>
+      </div>
+    </div>
+
+    <!-- X Hit Marker SVG -->
+    <svg id="hit-marker" viewBox="0 0 44 44" fill="none">
+      <path id="hit-marker-path" d="M8 8L17 17M36 8L27 17M8 36L17 27M36 36L27 27" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
+    </svg>
+
+    <!-- Camera Error Fallback Overlay -->
+    <div id="camera-error-box" class="hidden fixed inset-0 z-40 bg-[#070a0f]/95 flex items-center justify-center p-6">
+      <div class="bg-slate-900 border border-[#ff2a4b]/60 rounded-2xl p-5 max-w-sm text-center space-y-3">
+        <div class="text-xs font-mono-num uppercase tracking-widest text-[#ff2a4b] font-bold">CAMERA ACCESS REQUIRED</div>
+        <p id="camera-error-msg" class="text-sm text-slate-300 leading-relaxed">
+          OPTIC TAG needs rear camera permission for AI person detection. Make sure you are on an HTTPS link in Chrome/Safari and allow camera access.
+        </p>
+        <div class="flex gap-2 pt-1">
+          <button onclick="retryCamera()" class="flex-1 py-2.5 rounded-xl bg-[#00f0ff] text-[#070a0f] font-black text-xs uppercase">RETRY CAMERA</button>
+          <button onclick="exitHud()" class="px-4 py-2.5 rounded-xl bg-slate-800 text-slate-200 font-bold text-xs uppercase">EXIT</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOP TACTICAL TELEMETRY BAR (Solid Translucent RGBA, Zero Blur) -->
+    <div class="fixed top-0 left-0 right-0 z-20 p-2 flex flex-col gap-1.5 pointer-events-none">
+      <div class="hud-panel rounded-2xl px-3 py-2 flex items-center justify-between gap-2 pointer-events-auto">
+        <!-- Bold HP Blocks -->
+        <div class="flex items-center gap-1.5 flex-1 min-w-0">
+          <span class="text-[10px] font-mono-num font-bold text-slate-400">HP</span>
+          <div id="hud-hp-bars" class="flex-1 flex gap-1 h-3.5 max-w-[96px]"></div>
+          <span id="hud-hp-num" class="text-xs font-mono-num font-extrabold text-[#00f0ff]">3/3</span>
+        </div>
+
+        <!-- Alive Count + Flip Cam + Exit -->
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span id="hud-alive-pill" class="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-mono-num font-bold text-slate-200">
+            ALIVE 1
+          </span>
+          <button onclick="flipCamera()" title="Flip Camera" class="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 active:scale-90">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+            </svg>
+          </button>
+          <button onclick="exitHud()" title="Exit Match" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-mono-num font-bold text-slate-300 active:scale-90">
+            EXIT
+          </button>
+        </div>
+      </div>
+
+      <!-- Second Row: Live Performance Pill + 1-Tap TURBO/BAL/PREC Toggle + Ammo -->
+      <div class="flex items-center justify-between gap-1.5 px-0.5 pointer-events-auto">
+        <div class="flex items-center gap-1.5">
+          <span id="hud-perf-pill" class="hud-panel px-2 py-1 rounded-full text-[10px] font-mono-num font-bold text-emerald-300">
+            CAM --fps · AI INIT
+          </span>
+          <button id="btn-perf-mode" onclick="cyclePerfPreset()"
+            class="hud-panel px-2.5 py-1 rounded-full text-[10px] font-mono-num font-black text-[#00f0ff] border-[#00f0ff]/40 active:scale-95">
+            BAL
+          </button>
+        </div>
+
+        <div class="hud-panel px-2.5 py-1 rounded-full flex items-center gap-2">
+          <button onclick="toggleShakeReload()" id="btn-shake-toggle" class="text-[10px] font-mono-num font-bold text-[#00f0ff]">
+            SHAKE:ON
+          </button>
+          <span class="text-slate-600">|</span>
+          <span class="text-[11px] font-mono-num font-black text-white">
+            <span id="hud-ammo-cur">8</span><span id="hud-ammo-max" class="text-slate-400">/8</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- 1-Line Shot Feedback Banner -->
+      <div class="flex justify-center">
+        <div id="hud-shot-banner" class="hud-panel px-3 py-0.5 rounded-full text-[10px] font-mono-num font-bold text-slate-300">
+          READY · AIM AT TARGET
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM ERGONOMIC CONTROLS -->
+    <div class="fixed bottom-0 left-0 right-0 z-20 px-4 pb-5 pt-2 flex items-end justify-between gap-2 pointer-events-none">
+      <!-- Bottom-Left: Compact Weapon Quick-Swap Bar -->
+      <div class="pointer-events-auto flex flex-col gap-1 items-start">
+        <div id="hud-weapon-label" class="text-[10px] font-mono-num font-bold text-[#00f0ff] px-1">M9-V PISTOL</div>
+        <div class="hud-panel rounded-2xl p-1 flex flex-col gap-1">
+          <button id="hud-btn-pistol" onclick="selectWeapon('pistol')" class="px-3.5 py-2 rounded-xl font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f] transition">
+            PISTOL
+          </button>
+          <button id="hud-btn-smg" onclick="selectWeapon('smg')" class="px-3.5 py-2 rounded-xl font-mono-num text-[11px] font-bold text-slate-300 transition">
+            SMG
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom-Center: Giant Thumb FIRE Trigger -->
+      <div class="pointer-events-auto flex flex-col items-center">
+        <button id="btn-fire" type="button" class="focus:outline-none">
+          <div id="muzzle-ring"></div>
+          <span id="fire-btn-label" class="text-lg font-black tracking-widest text-white">FIRE</span>
+          <span id="fire-btn-mode" class="text-[9px] font-mono-num text-[#00f0ff] tracking-wider">SEMI</span>
+        </button>
+      </div>
+
+      <!-- Bottom-Right: Manual Reload Button + Progress Bar -->
+      <div class="pointer-events-auto flex flex-col items-end gap-1.5">
+        <div id="reload-progress-wrap" class="hidden w-20 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+          <div id="reload-progress-fill" class="h-full bg-[#ffb020] w-0"></div>
+        </div>
+        <button id="btn-reload" onclick="startReload()"
+          class="hud-panel w-20 h-16 rounded-2xl border border-[#ffb020]/50 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition">
+          <span class="text-xs font-mono-num font-black text-[#ffb020]">RELOAD</span>
+          <span id="reload-sub" class="text-[9px] font-mono-num text-slate-400">1.8s</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ELIMINATED LOCKOUT OVERLAY (0 HP - Solid Dark RGBA, Zero Blur) -->
+    <div id="overlay-eliminated" class="hidden fixed inset-0 z-50 bg-[#070a0f]/95 flex items-center justify-center p-5">
+      <div class="bg-slate-900 border-2 border-[#ff2a4b] rounded-3xl w-full max-w-sm p-6 text-center space-y-4 shadow-2xl">
+        <div class="text-xs font-mono-num uppercase tracking-[0.25em] text-[#ff2a4b] font-bold">0 HP // WEAPON LOCKED</div>
+        <h2 class="text-3xl font-black text-white">ELIMINATED</h2>
+        <p id="elim-by-text" class="text-sm text-slate-300">Eliminated by OP-2. Gun disabled.</p>
+        <div id="elim-host-actions" class="hidden flex gap-2 pt-2">
+          <button onclick="hostNewRound()" class="flex-1 py-3 rounded-xl bg-[#00f0ff] text-[#070a0f] font-black text-xs uppercase tracking-wider">
+            NEW ROUND
+          </button>
+          <button onclick="hostBackToLobby()" class="px-4 py-3 rounded-xl bg-slate-800 text-slate-200 font-bold text-xs uppercase">
+            LOBBY
+          </button>
+        </div>
+        <div id="elim-guest-note" class="text-xs font-mono-num text-slate-400 pt-1">
+          Waiting for Host to start New Round...
+        </div>
+      </div>
+    </div>
+
+    <!-- MATCH VICTORY + SCOREBOARD OVERLAY -->
+    <div id="overlay-victory" class="hidden fixed inset-0 z-50 bg-[#070a0f]/95 flex items-center justify-center p-5">
+      <div class="bg-slate-900 border-2 border-[#00f0ff] rounded-3xl w-full max-w-sm p-5 text-center space-y-4 shadow-2xl">
+        <div class="text-xs font-mono-num uppercase tracking-[0.25em] text-[#00f0ff] font-bold">MATCH COMPLETE</div>
+        <h2 id="victory-title" class="text-2xl font-black text-white">WINNER: OP-1</h2>
+
+        <!-- Scoreboard -->
+        <div class="bg-[#070a0f] border border-slate-800 rounded-2xl p-3 text-left space-y-1.5 max-h-48 overflow-y-auto">
+          <div class="grid grid-cols-4 text-[10px] font-mono-num text-slate-500 pb-1 border-b border-slate-800">
+            <span class="col-span-2">OPERATOR</span>
+            <span class="text-right">KILLS</span>
+            <span class="text-right">ACC</span>
+          </div>
+          <div id="victory-scoreboard" class="space-y-1"></div>
+        </div>
+
+        <div id="victory-host-actions" class="hidden flex gap-2">
+          <button onclick="hostNewRound()" class="flex-1 py-3 rounded-xl bg-[#00f0ff] text-[#070a0f] font-black text-xs uppercase tracking-wider">
+            PLAY AGAIN
+          </button>
+          <button onclick="hostBackToLobby()" class="px-4 py-3 rounded-xl bg-slate-800 text-slate-200 font-bold text-xs uppercase">
+            LOBBY
+          </button>
+        </div>
+        <div id="victory-guest-note" class="text-xs font-mono-num text-slate-400">
+          Waiting for Host to start next round...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- APPLICATION LOGIC                                                     -->
+  <!-- ===================================================================== -->
+  <script>
+    /* =======================================================================
+       1. PERFORMANCE PRESETS, BROKERS, OUTFITS & EXTENSIBLE WEAPONS
+       ======================================================================= */
+    const PERF_PRESETS = {
+      TURBO:     { key: 'TURBO',     short: 'TURBO', maxDim: 352, cooldownMs: 15, maxBoxes: 12 },
+      BALANCED:  { key: 'BALANCED',  short: 'BAL',   maxDim: 448, cooldownMs: 8,  maxBoxes: 12 },
+      PRECISION: { key: 'PRECISION', short: 'PREC',  maxDim: 544, cooldownMs: 0,  maxBoxes: 12 }
+    };
+    const PERF_ORDER = ['TURBO', 'BALANCED', 'PRECISION'];
+
+    const BROKERS = {
+      E: { code: 'E', label: 'E · EMQX 8084',      url: 'wss://broker.emqx.io:8084/mqtt' },
+      H: { code: 'H', label: 'H · HIVEMQ 8884',    url: 'wss://broker.hivemq.com:8884/mqtt' },
+      M: { code: 'M', label: 'M · MOSQUITTO 8081', url: 'wss://test.mosquitto.org:8081' }
+    };
+    const RELAY_MODES = ['AUTO', 'E', 'H', 'M'];
+
+    const OUTFIT_SWATCHES = [
+      { id: 'black',  label: 'Black',  hex: '#1e293b', hsv: { h: 215, s: 0.15, v: 0.15 } },
+      { id: 'white',  label: 'White',  hex: '#f1f5f9', hsv: { h: 0,   s: 0.05, v: 0.92 } },
+      { id: 'red',    label: 'Red',    hex: '#ef4444', hsv: { h: 0,   s: 0.78, v: 0.80 } },
+      { id: 'blue',   label: 'Blue',   hex: '#3b82f6', hsv: { h: 217, s: 0.75, v: 0.80 } },
+      { id: 'green',  label: 'Green',  hex: '#22c55e', hsv: { h: 142, s: 0.70, v: 0.72 } },
+      { id: 'yellow', label: 'Yellow', hex: '#eab308', hsv: { h: 48,  s: 0.82, v: 0.88 } },
+      { id: 'grey',   label: 'Grey',   hex: '#64748b', hsv: { h: 215, s: 0.12, v: 0.50 } },
+      { id: 'other',  label: 'Other',  hex: '#a855f7', hsv: { h: 275, s: 0.65, v: 0.75 } }
+    ];
+
+    const WEAPONS = {
+      pistol: {
+        id: 'pistol',
+        name: 'M9-V PISTOL',
+        fireMode: 'semi',
+        damage: 1.0,
+        magSize: 8,
+        reloadMs: 1800,
+        fireRateMs: 360,
+        hitRadiusPx: 36,
+        iframeMs: 450,
+        audio: 'pistol',
+        locked: false,
+        desc: '1.0 DMG · 8-rd · 1.5x HS'
+      },
+      smg: {
+        id: 'smg',
+        name: 'VX-9 SMG',
+        fireMode: 'auto',
+        damage: 0.5,
+        magSize: 24,
+        reloadMs: 2200,
+        fireRateMs: 135,
+        hitRadiusPx: 48,
+        iframeMs: 110,
+        audio: 'smg',
+        locked: false,
+        desc: '0.5 DMG · 24-rd · Full-Auto'
+      },
+      shotgun: {
+        id: 'shotgun',
+        name: 'M870 SHOTGUN',
+        fireMode: 'semi',
+        damage: 1.5,
+        magSize: 4,
+        reloadMs: 2500,
+        fireRateMs: 850,
+        hitRadiusPx: 64,
+        audio: 'pistol',
+        locked: true,
+        desc: 'COMING SOON'
+      },
+      marksman: {
+        id: 'marksman',
+        name: 'SR-25 MARKSMAN',
+        fireMode: 'semi',
+        damage: 2.0,
+        magSize: 5,
+        reloadMs: 2400,
+        fireRateMs: 1050,
+        hitRadiusPx: 24,
+        audio: 'pistol',
+        locked: true,
+        desc: 'COMING SOON'
+      }
+    };
+
+    /* =======================================================================
+       2. OFF-SCREEN TINY AI & COLOR CANVASES (ZERO-STALL PIPELINE)
+       ======================================================================= */
+    const aiCanvas = document.createElement('canvas');
+    const aiCtx = aiCanvas.getContext('2d', { alpha: false });
+
+    // Tiny 48px-wide color canvas used ONLY in 3+ player matches
+    const colorCanvas = document.createElement('canvas');
+    const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
+
+    /* =======================================================================
+       3. GLOBAL APPLICATION STATE
+       ======================================================================= */
+    const state = {
+      view: 'home',            // 'home' | 'lobby' | 'hud'
+      isSolo: false,
+      role: 'host',            // 'host' | 'guest'
+      clientId: 'ot_' + Math.random().toString(36).slice(2, 9),
+      callsign: localStorage.getItem('ot_callsign') || ('OP-' + Math.floor(100 + Math.random() * 900)),
+      outfit: { id: 'black', hex: '#1e293b', hsv: { h: 215, s: 0.15, v: 0.15 } },
+      team: 'red',
+
+      // Networking
+      relayPref: 'AUTO',
+      bestBroker: 'E',
+      roomCode: '',
+      mqttClient: null,
+      netStatus: 'OFFLINE',
+      rttMs: null,
+      pendingPings: {},
+      heartbeatTimer: null,
+
+      // Match & Players
+      match: { status: 'lobby', mode: 'ffa', startHp: 3, winnerText: '' },
+      players: {},
+
+      // Combat & Weapon
+      weaponId: 'pistol',
+      ammo: 8,
+      isReloading: false,
+      lastFireMs: 0,
+      autoFireTimer: null,
+      shakeReloadEnabled: true,
+      lastShakeTs: 0,
+
+      // Camera, AI & Performance Telemetry
+      perfKey: 'BALANCED',
+      facingMode: 'environment',
+      stream: null,
+      samplerStream: null,
+      aiModel: null,
+      aiReady: false,
+      aiLoading: false,
+      aiTimer: null,
+      rafId: null,
+      aiMs: 0,
+      camFps: 30,
+      fpsFrames: 0,
+      fpsLastTs: performance.now(),
+      tracks: [],              // Persistent person tracks (survive missed detections)
+      lastLock: null,          // Last live lock, 90ms grace for tap latency
+      lastLockAt: 0,
+      lockKey: '',
+      ammoMap: {},
+      lastVidTime: -1,
+      aiSlow: 0,
+      wakeLock: null
+    };
+
+    /* =======================================================================
+       4. WEB AUDIO SYNTHESIZER & HAPTICS
+       ======================================================================= */
+    const AudioFX = (() => {
+      let ctx = null;
+      const noiseCache = {};
+      function getCtx() {
+        if (!ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) ctx = new AC();
+        }
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+        return ctx;
+      }
+      function noise(dur, freq, vol, q = 1) {
+        const c = getCtx(); if (!c) return;
+        const key = dur + '_' + c.sampleRate;
+        let buf = noiseCache[key];
+        if (!buf) {
+          buf = c.createBuffer(1, Math.floor(c.sampleRate * dur), c.sampleRate);
+          const d = buf.getChannelData(0);
+          for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+          noiseCache[key] = buf;
+        }
+        const src = c.createBufferSource(); src.buffer = buf;
+        const flt = c.createBiquadFilter(); flt.type = 'bandpass'; flt.frequency.value = freq; flt.Q.value = q;
+        const g = c.createGain();
+        g.gain.setValueAtTime(vol, c.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
+        src.connect(flt); flt.connect(g); g.connect(c.destination);
+        src.start();
+      }
+      function tone(f1, f2, dur, type = 'sine', vol = 0.25) {
+        const c = getCtx(); if (!c) return;
+        const o = c.createOscillator(), g = c.createGain();
+        o.type = type;
+        o.frequency.setValueAtTime(f1, c.currentTime);
+        o.frequency.exponentialRampToValueAtTime(Math.max(20, f2), c.currentTime + dur);
+        g.gain.setValueAtTime(vol, c.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
+        o.connect(g); g.connect(c.destination);
+        o.start(); o.stop(c.currentTime + dur);
+      }
+      return {
+        unlock: getCtx,
+        pistol()  { noise(0.11, 950, 0.45, 0.8); tone(190, 42, 0.11, 'triangle', 0.4); },
+        smg()     { noise(0.055, 1750, 0.28, 1.3); tone(250, 75, 0.05, 'sawtooth', 0.22); },
+        dry()     { tone(1150, 450, 0.03, 'square', 0.14); },
+        reload()  { tone(420, 680, 0.07, 'square', 0.12); setTimeout(() => tone(720, 1020, 0.08, 'triangle', 0.15), 130); },
+        hitBody() { tone(1500, 2100, 0.09, 'sine', 0.25); },
+        hitHead() { tone(1800, 2400, 0.09, 'sine', 0.28); setTimeout(() => tone(2400, 3200, 0.12, 'triangle', 0.28), 75); },
+        damaged() { tone(220, 85, 0.22, 'sawtooth', 0.35); setTimeout(() => tone(480, 260, 0.14, 'square', 0.2), 80); },
+        ko()      { tone(380, 52, 0.85, 'sawtooth', 0.4); noise(0.35, 340, 0.25, 1.4); }
+      };
+    })();
+
+    function haptic(pat) {
+      if (navigator.vibrate) { try { navigator.vibrate(pat); } catch (_) {} }
+    }
+
+    /* =======================================================================
+       5. UI & COLOR HELPERS
+       ======================================================================= */
+    function showToast(msg, tone = 'info') {
+      const wrap = document.getElementById('toast-wrap');
+      const el = document.createElement('div');
+      const cls = {
+        info: 'bg-slate-900 border-slate-600 text-slate-100',
+        ok:   'bg-[#062429] border-[#00f0ff] text-[#00f0ff]',
+        gold: 'bg-[#291e06] border-[#ffb020] text-[#ffb020]',
+        err:  'bg-[#2b0811] border-[#ff2a4b] text-[#ff2a4b]'
+      };
+      el.className = `px-3 py-1.5 rounded-xl border text-[11px] font-mono-num font-bold text-center shadow-xl transition-opacity duration-300 ${cls[tone] || cls.info}`;
+      el.textContent = msg;
+      wrap.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 1800);
+    }
+
+    function setShotBanner(text, tone = 'info') {
+      const el = document.getElementById('hud-shot-banner');
+      if (!el) return;
+      el.textContent = text;
+      const color = {
+        info: 'text-slate-300 border-white/15',
+        ok:   'text-[#00f0ff] border-[#00f0ff]/60',
+        gold: 'text-[#ffb020] border-[#ffb020]/70',
+        err:  'text-[#ff2a4b] border-[#ff2a4b]/70'
+      }[tone] || 'text-slate-300 border-white/15';
+      el.className = `hud-panel px-3 py-0.5 rounded-full text-[10px] font-mono-num font-black ${color}`;
+    }
+
+    function copyText(text, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg, 'ok');
+      } catch (_) {
+        showToast('Copy failed — copy manually', 'err');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function switchView(name) {
+      state.view = name;
+      ['home', 'lobby', 'hud'].forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== name);
+      });
+    }
+
+    function rgbToHsv(r, g, b) {
+      r /= 255; g /= 255; b /= 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const d = max - min;
+      let h = 0;
+      const s = max === 0 ? 0 : d / max;
+      const v = max;
+      if (d !== 0) {
+        if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+        else if (max === g) h = ((b - r) / d + 2) * 60;
+        else h = ((r - g) / d + 4) * 60;
+      }
+      return { h, s, v };
+    }
+
+    function hsvDistance(a, b) {
+      const dhRaw = Math.abs(a.h - b.h);
+      const dh = Math.min(dhRaw, 360 - dhRaw) / 180;
+      const ds = Math.abs(a.s - b.s);
+      const dv = Math.abs(a.v - b.v);
+      const hueWeight = Math.min(a.s, b.s) > 0.22 ? 1.5 : 0.35;
+      return Math.sqrt((dh * hueWeight) ** 2 + (ds * 0.9) ** 2 + (dv * 1.1) ** 2);
+    }
+
+    /* =======================================================================
+       6. BROKER PROBING & MQTT-OVER-WSS MULTIPLAYER
+       ======================================================================= */
+    function probeBroker(code) {
+      return new Promise((resolve) => {
+        const t0 = performance.now();
+        let done = false, ws;
+        const finish = (ok) => {
+          if (done) return;
+          done = true;
+          try { if (ws) ws.close(); } catch (_) {}
+          resolve({ code, ok, ms: Math.round(performance.now() - t0) });
+        };
+        const timer = setTimeout(() => finish(false), 2600);
+        try {
+          ws = new WebSocket(BROKERS[code].url, 'mqtt');
+          ws.onopen = () => { clearTimeout(timer); finish(true); };
+          ws.onerror = () => { clearTimeout(timer); finish(false); };
+        } catch (_) {
+          clearTimeout(timer);
+          finish(false);
+        }
+      });
+    }
+
+    async function autoProbeBrokers() {
+      const results = await Promise.all([probeBroker('E'), probeBroker('H'), probeBroker('M')]);
+      const ok = results.filter(r => r.ok).sort((a, b) => a.ms - b.ms);
+      state.bestBroker = ok.length > 0 ? ok[0].code : 'E';
+      renderRelayPill();
+    }
+
+    function cycleRelayPref() {
+      const idx = RELAY_MODES.indexOf(state.relayPref);
+      state.relayPref = RELAY_MODES[(idx + 1) % RELAY_MODES.length];
+      renderRelayPill();
+    }
+
+    function renderRelayPill() {
+      const pill = document.getElementById('relay-pill-text');
+      const dot = document.getElementById('relay-dot');
+      const hint = document.getElementById('host-relay-hint');
+      dot.className = 'w-2 h-2 rounded-full bg-[#00f0ff]';
+      if (state.relayPref === 'AUTO') {
+        pill.textContent = `AUTO (${state.bestBroker})`;
+        hint.textContent = BROKERS[state.bestBroker].label;
+      } else {
+        pill.textContent = BROKERS[state.relayPref].label;
+        hint.textContent = `LOCKED: ${BROKERS[state.relayPref].label}`;
+      }
+    }
+
+    function topic(sub) { return `optictag/v1/${state.roomCode}/${sub}`; }
+
+    function publishJson(sub, obj) {
+      if (!state.mqttClient || !state.mqttClient.connected) return;
+      state.mqttClient.publish(topic(sub), JSON.stringify(obj));
+    }
+
+    function makePlayer(id, callsign, isHost, team, outfit) {
+      return {
+        id, callsign, isHost: !!isHost, team: team || 'red',
+        outfit: outfit || state.outfit,
+        hp: state.match.startHp, alive: true,
+        kills: 0, hits: 0, shots: 0, pingMs: null, _immuneUntil: 0
+      };
+    }
+
+    function connectToRoom(roomCode, isHost) {
+      AudioFX.unlock();
+      const cleanCode = roomCode.trim().toUpperCase();
+      const brokerLetter = cleanCode[0];
+      if (!BROKERS[brokerLetter] || cleanCode.length !== 5) {
+        showToast('Invalid Room Code (e.g. E4829)', 'err');
+        return;
+      }
+
+      const cs = document.getElementById('input-callsign').value.trim().toUpperCase();
+      if (cs) { state.callsign = cs; localStorage.setItem('ot_callsign', cs); }
+
+      state.isSolo = false;
+      state.role = isHost ? 'host' : 'guest';
+      state.roomCode = cleanCode;
+      state.players = {};
+      state.match = { status: 'lobby', mode: 'ffa', startHp: 3, winnerText: '' };
+      state.players[state.clientId] = makePlayer(state.clientId, state.callsign, isHost, state.team, state.outfit);
+
+      switchView('lobby');
+      document.getElementById('lobby-room-code').textContent = state.roomCode;
+      document.getElementById('lobby-role-tag').textContent = isHost ? 'HOST' : 'GUEST';
+      document.getElementById('btn-start-match').classList.toggle('hidden', !isHost);
+      document.getElementById('guest-waiting-box').classList.toggle('hidden', isHost);
+      renderLobbySettings();
+      renderLobbyPlayers();
+
+      state.netStatus = 'CONNECTING';
+      updateNetPill();
+
+      if (typeof window.mqtt === 'undefined') {
+        state.netStatus = 'BLOCKED';
+        updateNetPill();
+        showToast('MQTT library failed to load', 'err');
+        return;
+      }
+
+      if (state.mqttClient) { try { state.mqttClient.end(true); } catch (_) {} }
+
+      const client = window.mqtt.connect(BROKERS[brokerLetter].url, {
+        clientId: state.clientId,
+        clean: true,
+        connectTimeout: 6000,
+        reconnectPeriod: 1500,
+        keepalive: 15,
+        will: {
+          topic: topic(`presence/${state.clientId}`),
+          payload: JSON.stringify({ id: state.clientId, online: false }),
+          qos: 0, retain: false
+        }
+      });
+      state.mqttClient = client;
+
+      client.on('connect', () => {
+        state.netStatus = 'ONLINE';
+        updateNetPill();
+        client.subscribe([topic('events'), topic('state'), topic('ping'), topic('presence/+')]);
+        announcePresence();
+        if (state.role === 'host') broadcastState();
+        else publishJson('events', { type: 'req_state', from: state.clientId });
+        runPingPeers(true);
+      });
+
+      client.on('reconnect', () => { state.netStatus = 'RECONNECTING'; updateNetPill(); });
+      client.on('offline',   () => { state.netStatus = 'RECONNECTING'; updateNetPill(); });
+      client.on('message', (t, payload) => {
+        let data;
+        try { data = JSON.parse(payload.toString()); } catch (_) { return; }
+        handleMqttMessage(t, data);
+      });
+
+      if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = setInterval(() => {
+        if (state.mqttClient && state.mqttClient.connected) announcePresence();
+      }, 2500);
+
+      // Preload & warm up TF.js model while in lobby
+      preloadAiModel();
+    }
+
+    function announcePresence() {
+      publishJson(`presence/${state.clientId}`, {
+        id: state.clientId, callsign: state.callsign, isHost: state.role === 'host',
+        team: state.team, outfit: state.outfit, online: true
+      });
+    }
+
+    function broadcastState() {
+      if (state.role !== 'host' || state.isSolo) return;
+      publishJson('state', { match: state.match, players: state.players });
+    }
+
+    function handleMqttMessage(t, data) {
+      const base = `optictag/v1/${state.roomCode}/`;
+      const sub = t.startsWith(base) ? t.slice(base.length) : t;
+
+      if (sub.startsWith('presence/')) {
+        if (!data.id || data.id === state.clientId) return;
+        if (data.online === false) {
+          if (state.players[data.id]) {
+            delete state.players[data.id];
+            renderLobbyPlayers();
+            if (state.role === 'host') broadcastState();
+          }
+          return;
+        }
+        if (!state.players[data.id]) {
+          state.players[data.id] = makePlayer(data.id, data.callsign || 'OP', data.isHost, data.team, data.outfit);
+          renderLobbyPlayers();
+          if (state.role === 'host') broadcastState();
+        } else {
+          const p = state.players[data.id];
+          p.callsign = data.callsign || p.callsign;
+          p.team = data.team || p.team;
+          p.outfit = data.outfit || p.outfit;
+          if (state.view === 'lobby') renderLobbyPlayers();
+          if (state.role === 'host') broadcastState();
+        }
+        return;
+      }
+
+      if (sub === 'ping') {
+        if (data.type === 'ping' && data.from !== state.clientId) {
+          publishJson('ping', { type: 'pong', from: state.clientId, to: data.from, id: data.id });
+        } else if (data.type === 'pong' && data.to === state.clientId && state.pendingPings[data.id]) {
+          const rtt = Math.round(performance.now() - state.pendingPings[data.id]);
+          state.rttMs = rtt;
+          if (state.players[data.from]) state.players[data.from].pingMs = rtt;
+          updateNetPill();
+          if (state.view === 'lobby') renderLobbyPlayers();
+        }
+        return;
+      }
+
+      if (sub === 'state') {
+        if (state.role === 'host') return;
+        state.match = data.match || state.match;
+        state.players = data.players || {};
+        if (!state.players[state.clientId]) {
+          state.players[state.clientId] = makePlayer(state.clientId, state.callsign, false, state.team, state.outfit);
+          announcePresence();
+        }
+        renderLobbySettings();
+        renderLobbyPlayers();
+
+        if (state.match.status === 'playing' && state.view !== 'hud') enterScopeHud();
+        else if (state.match.status === 'lobby' && state.view === 'hud') exitToLobby();
+
+        if (state.view === 'hud') {
+          updateHudTelemetry();
+          if (state.match.status === 'ended') showVictoryOverlay(state.match.winnerText);
+        }
+        return;
+      }
+
+      if (sub === 'events') {
+        if (data.type === 'req_state' && state.role === 'host') broadcastState();
+        else if (data.type === 'test_hit') {
+          flashDamageVignette(); AudioFX.damaged(); haptic([120, 40, 120]);
+          showToast(`TEST HIT SIGNAL from ${data.fromName}`, 'err');
+        } else if (data.type === 'shot_fired' && state.role === 'host') {
+          if (state.players[data.shooterId]) state.players[data.shooterId].shots++;
+        } else if (data.type === 'hit_claim' && state.role === 'host') {
+          applyAuthoritativeHit(data.targetId, data.shooterId, data.damage, data.isHeadshot, data.weaponId);
+        } else if (data.type === 'hit_applied') {
+          if (data.targetId === state.clientId) onLocalDamaged(data.shooterName, data.damage, data.isHeadshot, data.alive);
+          else if (data.shooterId === state.clientId) triggerHitConfirm(data.targetName, data.damage, data.isHeadshot);
+        } else if (data.type === 'new_round') {
+          document.getElementById('overlay-eliminated').classList.add('hidden');
+          document.getElementById('overlay-victory').classList.add('hidden');
+          selectWeapon(state.weaponId, true);
+          updateHudTelemetry();
+          setShotBanner('NEW ROUND STARTED', 'ok');
+        }
+      }
+    }
+
+    function updateNetPill() {
+      const el = document.getElementById('lobby-net-pill');
+      if (!el) return;
+      el.textContent = state.netStatus === 'ONLINE' && state.rttMs !== null
+        ? `ONLINE · ${state.rttMs}ms`
+        : state.netStatus;
+      el.className = `px-2.5 py-1 rounded-full bg-slate-900 border text-[10px] font-mono-num font-bold ${
+        state.netStatus === 'ONLINE' ? 'text-[#00f0ff] border-[#00f0ff]/50' :
+        state.netStatus === 'BLOCKED' ? 'text-[#ff2a4b] border-[#ff2a4b]/60' :
+        'text-amber-400 border-amber-500/50'
+      }`;
+    }
+
+    function hostNewRoom() {
+      const prefix = state.relayPref === 'AUTO' ? state.bestBroker : state.relayPref;
+      const digits = String(Math.floor(1000 + Math.random() * 9000));
+      connectToRoom(prefix + digits, true);
+    }
+
+    function joinExistingRoom() {
+      connectToRoom(document.getElementById('input-room-code').value, false);
+    }
+
+    function leaveRoom() {
+      if (state.mqttClient) {
+        publishJson(`presence/${state.clientId}`, { id: state.clientId, online: false });
+        try { state.mqttClient.end(); } catch (_) {}
+        state.mqttClient = null;
+      }
+      if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);
+      stopCameraAndAi();
+      switchView('home');
+    }
+
+    /* =======================================================================
+       7. LOBBY CONTROLS & OUTFIT SAMPLER
+       ======================================================================= */
+    function copyRoomCode() { copyText(state.roomCode, `Code ${state.roomCode} copied!`); }
+    function copyInviteLink() {
+      const url = `${window.location.origin}${window.location.pathname}?room=${state.roomCode}`;
+      copyText(url, 'Invite link copied!');
+    }
+
+    function runPingPeers(silent = false) {
+      if (!state.mqttClient || !state.mqttClient.connected) return;
+      const id = Math.random().toString(36).slice(2, 7);
+      state.pendingPings[id] = performance.now();
+      publishJson('ping', { type: 'ping', from: state.clientId, id });
+      if (!silent) showToast('Ping sent to peers', 'info');
+    }
+
+    function sendTestHitSignal() {
+      if (!state.mqttClient || !state.mqttClient.connected) return;
+      publishJson('events', { type: 'test_hit', fromName: state.callsign });
+      flashDamageVignette(); AudioFX.damaged(); haptic([120, 40, 120]);
+    }
+
+    function setGameMode(mode) {
+      if (state.role !== 'host') return;
+      state.match.mode = mode;
+      renderLobbySettings();
+      broadcastState();
+    }
+
+    function setStartHp(hp) {
+      if (state.role !== 'host') return;
+      state.match.startHp = hp;
+      Object.values(state.players).forEach(p => { p.hp = hp; p.alive = true; });
+      renderLobbySettings();
+      broadcastState();
+    }
+
+    function selectTeam(team) {
+      state.team = team;
+      if (state.players[state.clientId]) state.players[state.clientId].team = team;
+      announcePresence();
+      if (state.role === 'host') broadcastState();
+      renderLobbyPlayers();
+    }
+
+    function selectOutfitSwatch(swatch) {
+      state.outfit = { id: swatch.id, hex: swatch.hex, hsv: swatch.hsv };
+      if (state.players[state.clientId]) state.players[state.clientId].outfit = state.outfit;
+      renderOutfitSwatches();
+      announcePresence();
+      if (state.role === 'host') broadcastState();
+      renderLobbyPlayers();
+    }
+
+    function renderOutfitSwatches() {
+      const wrap = document.getElementById('outfit-swatches');
+      wrap.innerHTML = '';
+      OUTFIT_SWATCHES.forEach(sw => {
+        const active = state.outfit.id === sw.id;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.onclick = () => selectOutfitSwatch(sw);
+        btn.className = `py-1.5 px-2 rounded-lg border text-[10px] font-mono-num font-bold flex items-center gap-1.5 transition ${
+          active ? 'border-[#00f0ff] bg-[#00f0ff]/15 text-white' : 'border-slate-800 bg-[#070a0f] text-slate-400'
+        }`;
+        btn.innerHTML = `<span class="w-3 h-3 rounded-full border border-white/30 shrink-0" style="background:${sw.hex}"></span><span class="truncate">${sw.label}</span>`;
+        wrap.appendChild(btn);
+      });
+    }
+
+    async function openShirtSampler() {
+      const modal = document.getElementById('modal-sampler');
+      const vid = document.getElementById('sampler-video');
+      modal.classList.remove('hidden');
+      try {
+        state.samplerStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 480 }, height: { ideal: 480 } },
+          audio: false
+        });
+        vid.srcObject = state.samplerStream;
+      } catch (_) {
+        showToast('Camera unavailable for sampling', 'err');
+        closeShirtSampler();
+      }
+    }
+
+    function closeShirtSampler() {
+      document.getElementById('modal-sampler').classList.add('hidden');
+      if (state.samplerStream) {
+        state.samplerStream.getTracks().forEach(t => t.stop());
+        state.samplerStream = null;
+      }
+    }
+
+    function captureShirtSample() {
+      const vid = document.getElementById('sampler-video');
+      if (!vid.videoWidth) return;
+      colorCanvas.width = 16; colorCanvas.height = 16;
+      const size = Math.min(vid.videoWidth, vid.videoHeight) * 0.25;
+      colorCtx.drawImage(vid, (vid.videoWidth - size) / 2, (vid.videoHeight - size) / 2, size, size, 0, 0, 16, 16);
+      const data = colorCtx.getImageData(0, 0, 16, 16).data;
+
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+      r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+      const hex = '#' + [r, g, b].map(x => x.toString(16).padStart(2, '0')).join('');
+      const hsv = rgbToHsv(r, g, b);
+
+      state.outfit = { id: 'custom', hex, hsv };
+      if (state.players[state.clientId]) state.players[state.clientId].outfit = state.outfit;
+      renderOutfitSwatches();
+      announcePresence();
+      if (state.role === 'host') broadcastState();
+      renderLobbyPlayers();
+      closeShirtSampler();
+      showToast('Shirt color sampled!', 'ok');
+    }
+
+    function renderLobbySettings() {
+      const ffa = document.getElementById('btn-mode-ffa');
+      const tdm = document.getElementById('btn-mode-tdm');
+      const isTdm = state.match.mode === 'tdm';
+      ffa.className = !isTdm
+        ? 'py-2 rounded-lg font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]'
+        : 'py-2 rounded-lg font-mono-num text-[11px] font-bold text-slate-400';
+      tdm.className = isTdm
+        ? 'py-2 rounded-lg font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]'
+        : 'py-2 rounded-lg font-mono-num text-[11px] font-bold text-slate-400';
+      document.getElementById('tdm-team-picker').classList.toggle('hidden', !isTdm);
+      document.querySelectorAll('.hp-opt-btn').forEach(btn => {
+        const active = Number(btn.dataset.hp) === state.match.startHp;
+        btn.className = active
+          ? 'hp-opt-btn px-3 py-1 rounded-lg font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]'
+          : 'hp-opt-btn px-3 py-1 rounded-lg font-mono-num text-[11px] font-bold bg-slate-800 text-slate-300';
+      });
+    }
+
+    function renderLobbyPlayers() {
+      const list = document.getElementById('lobby-player-list');
+      const players = Object.values(state.players);
+      document.getElementById('lobby-player-count').textContent = players.length;
+      list.innerHTML = '';
+      players.forEach(p => {
+        const teamBadge = state.match.mode === 'tdm'
+          ? `<span class="text-[9px] px-1.5 py-0.5 rounded font-bold ${p.team === 'red' ? 'bg-[#ff2a4b]/20 text-[#ff2a4b]' : 'bg-[#00f0ff]/20 text-[#00f0ff]'}">${p.team.toUpperCase()}</span>`
+          : '';
+        const pingTxt = p.id === state.clientId ? 'YOU' : (p.pingMs !== null ? `${p.pingMs}ms` : 'READY');
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between bg-[#070a0f] border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono-num';
+        row.innerHTML = `
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-3 h-3 rounded-full border border-white/40 shrink-0" style="background:${(p.outfit && p.outfit.hex) || '#64748b'}"></span>
+            <span class="font-bold text-white truncate">${p.callsign}</span>
+            ${p.isHost ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-[#ffb020]/20 text-[#ffb020]">HOST</span>' : ''}
+            ${teamBadge}
+          </div>
+          <div class="flex items-center gap-2 shrink-0 text-[10px] text-slate-400">
+            <span>${p.hp} HP</span>
+            <span class="text-[#00f0ff] w-10 text-right">${pingTxt}</span>
+          </div>
+        `;
+        list.appendChild(row);
+      });
+    }
+
+    /* =======================================================================
+       8. SOLO PRACTICE & MATCH LIFECYCLE
+       ======================================================================= */
+    function startSoloPractice() {
+      AudioFX.unlock();
+      const cs = document.getElementById('input-callsign').value.trim().toUpperCase();
+      if (cs) { state.callsign = cs; localStorage.setItem('ot_callsign', cs); }
+
+      state.isSolo = true;
+      state.role = 'host';
+      state.match = { status: 'playing', mode: 'ffa', startHp: 3, winnerText: '' };
+      state.players = {};
+      state.players[state.clientId] = makePlayer(state.clientId, state.callsign, true, 'blue', state.outfit);
+      state.players['solo_bot'] = makePlayer('solo_bot', 'AI BOT', false, 'red', OUTFIT_SWATCHES[2]);
+      enterScopeHud();
+    }
+
+    function hostStartMatch() {
+      if (state.role !== 'host') return;
+      state.match.status = 'playing';
+      state.match.winnerText = '';
+      Object.values(state.players).forEach(p => {
+        p.hp = state.match.startHp; p.alive = true; p.kills = 0; p.hits = 0; p.shots = 0; p._immuneUntil = 0;
+      });
+      broadcastState();
+      enterScopeHud();
+    }
+
+    function hostNewRound() {
+      if (state.role !== 'host') return;
+      state.match.status = 'playing';
+      state.match.winnerText = '';
+      Object.values(state.players).forEach(p => {
+        p.hp = state.match.startHp; p.alive = true; p.kills = 0; p.hits = 0; p.shots = 0; p._immuneUntil = 0;
+      });
+      document.getElementById('overlay-eliminated').classList.add('hidden');
+      document.getElementById('overlay-victory').classList.add('hidden');
+      selectWeapon(state.weaponId, true);
+      updateHudTelemetry();
+      setShotBanner('NEW ROUND STARTED', 'ok');
+      broadcastState();
+      publishJson('events', { type: 'new_round' });
+    }
+
+    function hostBackToLobby() {
+      if (state.role !== 'host') return;
+      state.match.status = 'lobby';
+      broadcastState();
+      exitToLobby();
+    }
+
+    function exitHud() {
+      stopAutoFire();
+      if (state.isSolo) { stopCameraAndAi(); switchView('home'); }
+      else if (state.role === 'host') hostBackToLobby();
+      else exitToLobby();
+    }
+
+    function exitToLobby() {
+      stopAutoFire();
+      stopCameraAndAi();
+      document.getElementById('overlay-eliminated').classList.add('hidden');
+      document.getElementById('overlay-victory').classList.add('hidden');
+      switchView('lobby');
+      renderLobbyPlayers();
+    }
+
+    async function enterScopeHud() {
+      switchView('hud');
+      document.getElementById('overlay-eliminated').classList.add('hidden');
+      document.getElementById('overlay-victory').classList.add('hidden');
+      selectWeapon(state.weaponId, true);
+      updateHudTelemetry();
+      setShotBanner('READY · AIM AT TARGET', 'info');
+      acquireWakeLock();
+      await startCamera();
+      startRenderLoop();
+      await preloadAiModel();
+      scheduleNextAiTick(40);
+    }
+
+    /* =======================================================================
+       9. ANTI-LAG CAMERA, TF.JS GPU INIT, TINY AI CROP & 60FPS LERP OVERLAY
+       ======================================================================= */
+    async function startCamera() {
+      const vid = document.getElementById('camera-video');
+      const errBox = document.getElementById('camera-error-box');
+      errBox.classList.add('hidden');
+
+      if (state.stream) {
+        state.stream.getTracks().forEach(t => t.stop());
+        state.stream = null;
+      }
+
+      try {
+        // Lightweight 640x480 @ 30fps constraints so mid-range Android camera stays fluid
+        state.stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: state.facingMode },
+            width: { ideal: 640, max: 960 },
+            height: { ideal: 480, max: 720 },
+            frameRate: { ideal: 30, max: 30 }
+          },
+          audio: false
+        });
+        vid.srcObject = state.stream;
+        vid.classList.toggle('mirrored', state.facingMode === 'user');
+        await vid.play();
+        resizeCanvases();
+      } catch (err) {
+        errBox.classList.remove('hidden');
+        document.getElementById('camera-error-msg').textContent =
+          `Camera error (${err.name || 'Denied'}). Ensure HTTPS and allow Camera access in Chrome/Safari settings.`;
+      }
+    }
+
+    function retryCamera() { startCamera(); }
+
+    async function flipCamera() {
+      state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+      await startCamera();
+      showToast(state.facingMode === 'user' ? 'FRONT CAMERA' : 'REAR CAMERA', 'info');
+    }
+
+    function stopCameraAndAi() {
+      if (state.aiTimer) { clearTimeout(state.aiTimer); state.aiTimer = null; }
+      if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = null; }
+      if (state.stream) {
+        state.stream.getTracks().forEach(t => t.stop());
+        state.stream = null;
+      }
+      state.tracks = [];
+      state.lastLock = null;
+      state.lockKey = '';
+      if (state.wakeLock) { try { state.wakeLock.release(); } catch (_) {} state.wakeLock = null; }
+    }
+
+    function resizeCanvases() {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      // Overlay canvas at 1x CSS pixels (fast mobile blitting)
+      const overlay = document.getElementById('overlay-canvas');
+      overlay.width = vw;
+      overlay.height = vh;
+
+      // Tiny offscreen aiCanvas matching screen portrait aspect ratio exactly
+      const preset = PERF_PRESETS[state.perfKey];
+      const aspect = vw / vh;
+      if (vh >= vw) {
+        aiCanvas.height = preset.maxDim;
+        aiCanvas.width = Math.max(96, Math.round(preset.maxDim * aspect));
+      } else {
+        aiCanvas.width = preset.maxDim;
+        aiCanvas.height = Math.max(96, Math.round(preset.maxDim / aspect));
+      }
+    }
+
+    function cyclePerfPreset() {
+      const idx = PERF_ORDER.indexOf(state.perfKey);
+      state.perfKey = PERF_ORDER[(idx + 1) % PERF_ORDER.length];
+      const preset = PERF_PRESETS[state.perfKey];
+      document.getElementById('btn-perf-mode').textContent = preset.short;
+      resizeCanvases();
+      showToast(`AI MODE: ${preset.key} (${preset.maxDim}px)`, 'ok');
+    }
+
+    async function preloadAiModel() {
+      if (state.aiReady || state.aiLoading) return;
+      state.aiLoading = true;
+      updatePerfPill();
+      try {
+        // Explicit WebGL mobile GPU setup with F16 textures
+        try { tf.env().set('WEBGL_FORCE_F16_TEXTURES', true); } catch (_) {}
+        try { await tf.setBackend('webgl'); } catch (_) {}
+        await tf.ready();
+
+        state.aiModel = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+
+        // Warm-up inference on tiny dummy canvas so first live frame never freezes
+        const dummy = document.createElement('canvas');
+        dummy.width = 128; dummy.height = 128;
+        await state.aiModel.detect(dummy, 1, 0.5);
+
+        state.aiReady = true;
+      } catch (err) {
+        showToast('AI Model failed to load', 'err');
+      } finally {
+        state.aiLoading = false;
+        updatePerfPill();
+      }
+    }
+
+    function updatePerfPill() {
+      const el = document.getElementById('hud-perf-pill');
+      if (!el) return;
+      if (!state.aiReady) {
+        el.textContent = `CAM ${state.camFps}fps · AI LOAD`;
+        el.className = 'hud-panel px-2 py-1 rounded-full text-[10px] font-mono-num font-bold text-amber-300';
+      } else {
+        el.textContent = `CAM ${state.camFps}fps · AI ${state.aiMs}ms`;
+        el.className = 'hud-panel px-2 py-1 rounded-full text-[10px] font-mono-num font-bold text-emerald-300';
+      }
+    }
+
+    function getLivingEnemies() {
+      const me = state.players[state.clientId];
+      return Object.values(state.players).filter(p => {
+        if (p.id === state.clientId || !p.alive) return false;
+        if (state.match.mode === 'tdm' && me && p.team === me.team) return false;
+        return true;
+      });
+    }
+
+    // Outfit colour matching (3+ players only). The frame is copied to the tiny canvas ONCE per AI tick.
+    function prepColorFrame() {
+      const cw = 48;
+      const ch = Math.max(48, Math.round(48 * (aiCanvas.height / aiCanvas.width)));
+      if (colorCanvas.width !== cw || colorCanvas.height !== ch) { colorCanvas.width = cw; colorCanvas.height = ch; }
+      colorCtx.drawImage(aiCanvas, 0, 0, cw, ch);
+    }
+
+    function sampleTorsoHsv(aiBox) {
+      const cw = colorCanvas.width, ch = colorCanvas.height;
+      const scaleX = cw / aiCanvas.width, scaleY = ch / aiCanvas.height;
+      const [bx, by, bw, bh] = aiBox;
+      const sx = Math.max(0, Math.min(cw - 6, Math.floor((bx + bw * 0.5) * scaleX) - 3));
+      const sy = Math.max(0, Math.min(ch - 6, Math.floor((by + bh * 0.33) * scaleY) - 3));
+      const data = colorCtx.getImageData(sx, sy, 6, 6).data;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+      return rgbToHsv(r / n, g / n, b / n);
+    }
+
+    function matchEnemy(aiBox, enemies, colorReady) {
+      if (enemies.length === 0) return null;
+      if (state.isSolo || enemies.length === 1 || !colorReady) return enemies[0];
+      const torso = sampleTorsoHsv(aiBox);
+      let best = enemies[0], bestDist = Infinity;
+      for (let i = 0; i < enemies.length; i++) {
+        const eHsv = (enemies[i].outfit && enemies[i].outfit.hsv) || { h: 0, s: 0, v: 0.5 };
+        const d = hsvDistance(torso, eHsv);
+        if (d < bestDist) { bestDist = d; best = enemies[i]; }
+      }
+      return best;
+    }
+
+    /* ---------- TRACKING: detections -> persistent tracks -> live aim lock ---------- */
+    const TRACK_MAX_AGE = 380;   // ms a track survives without a fresh detection
+    const LOCK_FRESH_MS = 260;   // a track older than this can no longer hold the lock
+    const NEW_TRACK_SCORE = 0.45;
+    const KEEP_TRACK_SCORE = 0.28;
+    let trackSeq = 1;
+
+    function boxIoU(a, b) {
+      const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+      const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+      const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      return inter / (a.w * a.h + b.w * b.h - inter || 1);
+    }
+
+    function ingestDetections(preds, tFrame, vw, vh) {
+      const scaleX = vw / aiCanvas.width, scaleY = vh / aiCanvas.height;
+      const dets = [];
+      for (let i = 0; i < preds.length; i++) {
+        const p = preds[i];
+        if (p.class !== 'person' || p.score < KEEP_TRACK_SCORE) continue;
+        const d = { x: p.bbox[0] * scaleX, y: p.bbox[1] * scaleY, w: p.bbox[2] * scaleX, h: p.bbox[3] * scaleY, score: p.score, ai: p.bbox };
+        if (d.h < vh * 0.05 || d.w < vw * 0.03) continue;   // ignore specks
+        dets.push(d);
+      }
+      dets.sort((a, b) => b.score - a.score);
+
+      const enemies = getLivingEnemies();
+      const needColor = !state.isSolo && enemies.length > 1 && dets.length > 0;
+      if (needColor) prepColorFrame();
+
+      const used = new Set();
+      for (let i = 0; i < dets.length; i++) {
+        const d = dets[i];
+        let best = null, bestScore = 0;
+        for (let k = 0; k < state.tracks.length; k++) {
+          const t = state.tracks[k];
+          if (used.has(t)) continue;
+          const lead = tFrame - t.seenAt;
+          const pred = { x: t.mx + t.vx * lead, y: t.my + t.vy * lead, w: t.mw, h: t.mh };
+          let m = boxIoU(d, pred);
+          if (m < 0.15) {   // fast pans: fall back to centre distance
+            const dist = Math.hypot((d.x + d.w / 2) - (pred.x + pred.w / 2), (d.y + d.h / 2) - (pred.y + pred.h / 2));
+            if (dist < Math.max(d.h, pred.h) * 0.45) m = 0.15;
+          }
+          if (m >= 0.15 && m > bestScore) { bestScore = m; best = t; }
+        }
+
+        if (best) {
+          used.add(best);
+          const dt = Math.max(16, tFrame - best.seenAt);
+          const clampV = v => Math.max(-1.5, Math.min(1.5, v));
+          best.vx = best.vx * 0.5 + clampV((d.x - best.mx) / dt) * 0.5;
+          best.vy = best.vy * 0.5 + clampV((d.y - best.my) / dt) * 0.5;
+          best.mx = d.x; best.my = d.y; best.mw = d.w; best.mh = d.h;
+          best.seenAt = tFrame;
+          best.score = best.score * 0.6 + d.score * 0.4;
+          best.seen++;
+          best.ai = d.ai;
+          best.matchedPlayer = matchEnemy(d.ai, enemies, needColor);
+        } else if (d.score >= NEW_TRACK_SCORE) {
+          state.tracks.push({
+            id: trackSeq++, mx: d.x, my: d.y, mw: d.w, mh: d.h, vx: 0, vy: 0,
+            dx: d.x, dy: d.y, dw: d.w, dh: d.h, seenAt: tFrame, score: d.score, seen: 1,
+            ai: d.ai, locked: false, matchedPlayer: matchEnemy(d.ai, enemies, needColor)
+          });
+        }
+      }
+      // keep enemy assignment correct when players die between detections
+      for (let k = 0; k < state.tracks.length; k++) {
+        const t = state.tracks[k];
+        if (t.matchedPlayer && !t.matchedPlayer.alive) t.matchedPlayer = enemies.length === 1 ? enemies[0] : null;
+      }
+    }
+
+    function stepTrack(t, now, dt) {
+      const lead = Math.min(now - t.seenAt, 220);
+      const tx = t.mx + t.vx * lead, ty = t.my + t.vy * lead;
+      const k = 1 - Math.exp(-dt / 45);     // frame-rate independent smoothing
+      t.dx += (tx - t.dx) * k;
+      t.dy += (ty - t.dy) * k;
+      t.dw += (t.mw - t.dw) * k;
+      t.dh += (t.mh - t.dh) * k;
+    }
+
+    // Evaluated live against the CURRENT displayed boxes, both for the reticle and at the moment of a shot.
+    function computeLock(now) {
+      const r = WEAPONS[state.weaponId].hitRadiusPx;
+      const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+      let best = null, bestD = Infinity;
+      for (let i = 0; i < state.tracks.length; i++) {
+        const t = state.tracks[i];
+        if (!t.matchedPlayer || now - t.seenAt > LOCK_FRESH_MS) continue;
+        const m = r * (t.locked ? 0.7 : 0.35);    // hysteresis: harder to lose than to gain
+        if (cx < t.dx - m || cx > t.dx + t.dw + m || cy < t.dy - m || cy > t.dy + t.dh + m) continue;
+        const d = Math.hypot(cx - (t.dx + t.dw / 2), cy - (t.dy + t.dh * 0.4));
+        if (d < bestD) { bestD = d; best = t; }
+      }
+      if (!best) return null;
+      return { t: best, isHeadshot: cy <= best.dy + best.dh * 0.24 };
+    }
+
+    // Non-blocking AI scheduler (never inside requestAnimationFrame)
+    function scheduleNextAiTick(delayMs) {
+      if (state.aiTimer) clearTimeout(state.aiTimer);
+      if (state.view !== 'hud') return;
+      state.aiTimer = setTimeout(runAiTick, delayMs);
+    }
+
+    async function runAiTick() {
+      if (state.view !== 'hud') return;
+      const preset = PERF_PRESETS[state.perfKey];
+      const vid = document.getElementById('camera-video');
+
+      if (!state.aiReady) {
+        if (!state.aiLoading) preloadAiModel();   // retry a failed model load
+        scheduleNextAiTick(250);
+        return;
+      }
+      if (!vid || vid.readyState < 2 || !vid.videoWidth || vid.currentTime === state.lastVidTime) {
+        scheduleNextAiTick(10);   // no new camera frame yet
+        return;
+      }
+      // Let a shot's sound/haptics/UI land before the model hogs the main thread
+      if (Date.now() - state.lastFireMs < 70) { scheduleNextAiTick(35); return; }
+
+      const t0 = performance.now();
+      try {
+        state.lastVidTime = vid.currentTime;
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const vidW = vid.videoWidth, vidH = vid.videoHeight;
+        const screenAspect = vw / vh, videoAspect = vidW / vidH;
+
+        // exact object-fit: cover visible region
+        let sx = 0, sy = 0, sw = vidW, sh = vidH;
+        if (videoAspect > screenAspect) { sw = vidH * screenAspect; sx = (vidW - sw) / 2; }
+        else { sh = vidW / screenAspect; sy = (vidH - sh) / 2; }
+
+        aiCtx.save();
+        if (state.facingMode === 'user') { aiCtx.translate(aiCanvas.width, 0); aiCtx.scale(-1, 1); }
+        aiCtx.drawImage(vid, sx, sy, sw, sh, 0, 0, aiCanvas.width, aiCanvas.height);
+        aiCtx.restore();
+        const tFrame = performance.now();   // moment this picture was taken
+
+        // person-only filtering happens after, so other objects can't use up the box budget
+        const preds = await state.aiModel.detect(aiCanvas, preset.maxBoxes, 0.25);
+        if (state.view !== 'hud') return;
+        ingestDetections(preds, tFrame, vw, vh);
+
+        state.aiMs = Math.round(performance.now() - t0);
+        // if the phone can't keep up, step down one preset automatically
+        state.aiSlow = state.aiMs > 170 ? state.aiSlow + 1 : Math.max(0, state.aiSlow - 1);
+        if (state.aiSlow >= 6 && state.perfKey !== 'TURBO') {
+          state.aiSlow = 0;
+          state.perfKey = PERF_ORDER[Math.max(0, PERF_ORDER.indexOf(state.perfKey) - 1)];
+          document.getElementById('btn-perf-mode').textContent = PERF_PRESETS[state.perfKey].short;
+          resizeCanvases();
+          showToast(`AI AUTO-LOWERED TO ${PERF_PRESETS[state.perfKey].key}`, 'gold');
+        }
+      } catch (_) {
+        // transient frame error: try again next tick
+      }
+      if (state.view === 'hud') scheduleNextAiTick(preset.cooldownMs);
+    }
+
+    // 60fps overlay + live lock loop
+    function startRenderLoop() {
+      if (state.rafId) cancelAnimationFrame(state.rafId);
+      state.fpsFrames = 0;
+      state.fpsLastTs = performance.now();
+
+      const overlay = document.getElementById('overlay-canvas');
+      const ctx = overlay.getContext('2d');
+      const ring = document.getElementById('reticle-ring');
+      const fireBtn = document.getElementById('btn-fire');
+      let prev = performance.now();
+
+      const render = (now) => {
+        if (state.view !== 'hud') return;
+        const dt = Math.min(100, now - prev);
+        prev = now;
+
+        state.fpsFrames++;
+        if (now - state.fpsLastTs >= 600) {
+          state.camFps = Math.round((state.fpsFrames * 1000) / (now - state.fpsLastTs));
+          state.fpsFrames = 0;
+          state.fpsLastTs = now;
+          updatePerfPill();
+        }
+
+        // drop tracks nobody has seen recently: this is what UNLOCKS the aim when the target leaves
+        const tracks = state.tracks;
+        for (let i = tracks.length - 1; i >= 0; i--) {
+          if (now - tracks[i].seenAt > TRACK_MAX_AGE) tracks.splice(i, 1);
+          else stepTrack(tracks[i], now, dt);
+        }
+
+        const lock = computeLock(now);
+        for (let i = 0; i < tracks.length; i++) tracks[i].locked = !!lock && lock.t === tracks[i];
+        if (lock) { state.lastLock = lock; state.lastLockAt = now; }
+
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        for (let i = 0; i < tracks.length; i++) {
+          const b = tracks[i];
+          const isLocked = b.locked;
+          const isHs = isLocked && lock.isHeadshot;
+          const age = now - b.seenAt;
+          ctx.globalAlpha = age > 140 ? Math.max(0.25, 1 - (age - 140) / 300) : 1;   // fades while coasting
+          const color = isHs ? '#ffb020' : isLocked ? '#ff2a4b' : '#10b981';
+          const corner = Math.max(12, Math.min(26, b.dw * 0.18));
+          const x = b.dx, y = b.dy, w = b.dw, h = b.dh;
+
+          ctx.strokeStyle = color;
+          ctx.lineWidth = isLocked ? 2.5 : 1.8;
+          ctx.beginPath();
+          ctx.moveTo(x, y + corner); ctx.lineTo(x, y); ctx.lineTo(x + corner, y);
+          ctx.moveTo(x + w - corner, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + corner);
+          ctx.moveTo(x, y + h - corner); ctx.lineTo(x, y + h); ctx.lineTo(x + corner, y + h);
+          ctx.moveTo(x + w - corner, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - corner);
+          ctx.stroke();
+
+          const headY = y + h * 0.24;
+          ctx.strokeStyle = isHs ? '#ffb020' : 'rgba(255, 255, 255, 0.25)';
+          ctx.lineWidth = isHs ? 1.8 : 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath(); ctx.moveTo(x + 4, headY); ctx.lineTo(x + w - 4, headY); ctx.stroke();
+          ctx.setLineDash([]);
+
+          const label = b.matchedPlayer
+            ? `${b.matchedPlayer.callsign}${isHs ? ' [1.5x HS]' : ''}`
+            : `TARGET ${Math.round(b.score * 100)}%`;
+          ctx.font = '700 11px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(label).width;
+          const lx = Math.max(6, x), ly = Math.max(22, y - 6);
+          ctx.fillStyle = 'rgba(7, 10, 15, 0.82)';
+          ctx.fillRect(lx - 4, ly - 13, tw + 8, 16);
+          ctx.fillStyle = color;
+          ctx.fillText(label, lx, ly - 1);
+        }
+        ctx.globalAlpha = 1;
+
+        // touch the DOM only when the lock state really changes
+        const key = lock ? (lock.isHeadshot ? 'hs' : 'lock') : 'none';
+        if (key !== state.lockKey) {
+          state.lockKey = key;
+          ring.classList.toggle('locked', key === 'lock');
+          ring.classList.toggle('headshot-lock', key === 'hs');
+          fireBtn.classList.toggle('locked-target', key === 'lock');
+          fireBtn.classList.toggle('locked-headshot', key === 'hs');
+        }
+
+        state.rafId = requestAnimationFrame(render);
+      };
+
+      state.rafId = requestAnimationFrame(render);
+    }
+
+    /* =======================================================================
+       10. WEAPONS, FIRING, HIT REGISTRATION & 0-HP ELIMINATION LOCKOUT
+       ======================================================================= */
+    function selectWeapon(id, force) {
+      const w = WEAPONS[id];
+      if (!w || w.locked) return;
+      if (!force && id === state.weaponId) return;
+      stopAutoFire();
+      if (force) state.ammoMap = {};
+      else state.ammoMap[state.weaponId] = state.ammo;
+      state.weaponId = id;
+      state.ammo = state.ammoMap[id] !== undefined ? state.ammoMap[id] : w.magSize;
+      state.isReloading = false;
+
+      const ring = document.getElementById('reticle-ring');
+      ring.style.width = `${w.hitRadiusPx * 2}px`;
+      ring.style.height = `${w.hitRadiusPx * 2}px`;
+
+      document.getElementById('hud-weapon-label').textContent = w.name;
+      document.getElementById('fire-btn-mode').textContent = w.fireMode.toUpperCase();
+      document.getElementById('reload-sub').textContent = `${(w.reloadMs / 1000).toFixed(1)}s`;
+
+      document.getElementById('hud-btn-pistol').className = id === 'pistol'
+        ? 'px-3.5 py-2 rounded-xl font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]'
+        : 'px-3.5 py-2 rounded-xl font-mono-num text-[11px] font-bold text-slate-300';
+      document.getElementById('hud-btn-smg').className = id === 'smg'
+        ? 'px-3.5 py-2 rounded-xl font-mono-num text-[11px] font-black bg-[#00f0ff] text-[#070a0f]'
+        : 'px-3.5 py-2 rounded-xl font-mono-num text-[11px] font-bold text-slate-300';
+
+      updateHudTelemetry();
+    }
+
+    function updateHudTelemetry() {
+      const me = state.players[state.clientId];
+      const w = WEAPONS[state.weaponId];
+      document.getElementById('hud-ammo-cur').textContent = state.ammo;
+      document.getElementById('hud-ammo-max').textContent = `/${w.magSize}`;
+
+      const aliveCount = Object.values(state.players).filter(p => p.alive).length;
+      document.getElementById('hud-alive-pill').textContent = `ALIVE ${aliveCount}`;
+
+      if (me) {
+        const maxHp = state.match.startHp;
+        const hp = me.hp;
+        document.getElementById('hud-hp-num').textContent = `${hp % 1 === 0 ? hp : hp.toFixed(1)}/${maxHp}`;
+        const hpKey = `${hp}/${maxHp}`;
+        const wrap = document.getElementById('hud-hp-bars');
+        if (wrap.dataset.key !== hpKey) {
+        wrap.dataset.key = hpKey;
+        wrap.innerHTML = '';
+        const segs = Math.min(maxHp, 10);
+        for (let i = 1; i <= segs; i++) {
+          const seg = document.createElement('div');
+          seg.className = 'flex-1 rounded-sm bg-slate-800 overflow-hidden';
+          const fill = document.createElement('div');
+          if (hp >= i) fill.className = 'h-full w-full bg-[#00f0ff]';
+          else if (hp >= i - 0.5) fill.className = 'h-full w-1/2 bg-[#ffb020]';
+          else fill.className = 'h-full w-0';
+          seg.appendChild(fill);
+          wrap.appendChild(seg);
+        }
+        }
+
+        const fireBtn = document.getElementById('btn-fire');
+        fireBtn.classList.toggle('disabled-gun', !me.alive);
+        fireBtn.classList.toggle('reloading', state.isReloading);
+        const lbl = document.getElementById('fire-btn-label');
+        lbl.textContent =
+          !me.alive ? 'LOCKED' : state.isReloading ? 'LOAD' : state.ammo <= 0 ? 'EMPTY' : 'FIRE';
+      }
+    }
+
+    function startReload() {
+      const me = state.players[state.clientId];
+      const w = WEAPONS[state.weaponId];
+      if (!me || !me.alive || state.isReloading || state.ammo >= w.magSize) return;
+
+      stopAutoFire();
+      state.isReloading = true;
+      AudioFX.reload();
+      haptic([25, 35, 25]);
+      setShotBanner('RELOADING...', 'gold');
+      updateHudTelemetry();
+
+      const wrap = document.getElementById('reload-progress-wrap');
+      const fill = document.getElementById('reload-progress-fill');
+      wrap.classList.remove('hidden');
+      const t0 = performance.now();
+
+      const step = () => {
+        if (!state.isReloading) { wrap.classList.add('hidden'); return; }
+        const pct = Math.min(100, ((performance.now() - t0) / w.reloadMs) * 100);
+        fill.style.width = `${pct}%`;
+        if (pct < 100) requestAnimationFrame(step);
+        else {
+          state.isReloading = false;
+          state.ammo = w.magSize;
+          wrap.classList.add('hidden');
+          AudioFX.reload();
+          setShotBanner('MAGAZINE FULL', 'ok');
+          updateHudTelemetry();
+        }
+      };
+      requestAnimationFrame(step);
+    }
+
+    function toggleShakeReload() {
+      state.shakeReloadEnabled = !state.shakeReloadEnabled;
+      const btn = document.getElementById('btn-shake-toggle');
+      btn.textContent = state.shakeReloadEnabled ? 'SHAKE:ON' : 'SHAKE:OFF';
+      btn.className = state.shakeReloadEnabled
+        ? 'text-[10px] font-mono-num font-bold text-[#00f0ff]'
+        : 'text-[10px] font-mono-num font-bold text-slate-500';
+    }
+
+    function fireWeapon() {
+      const me = state.players[state.clientId];
+      if (!me || !me.alive || state.isReloading) return;
+
+      const w = WEAPONS[state.weaponId];
+      const now = Date.now();
+      if (now - state.lastFireMs < w.fireRateMs) return;
+
+      if (state.ammo <= 0) {
+        AudioFX.dry();
+        haptic(20);
+        setShotBanner('OUT OF AMMO · RELOAD', 'err');
+        updateHudTelemetry();
+        return;
+      }
+
+      state.lastFireMs = now;
+      state.ammo--;
+      me.shots++;
+      if (!state.isSolo && state.role === 'guest') {
+        publishJson('events', { type: 'shot_fired', shooterId: state.clientId });
+      }
+      updateHudTelemetry();
+
+      if (w.audio === 'smg') { AudioFX.smg(); haptic(16); }
+      else { AudioFX.pistol(); haptic(34); }
+
+      const mRing = document.getElementById('muzzle-ring');
+      mRing.animate([{ opacity: 0.9, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(1.6)' }], { duration: 140, easing: 'ease-out' });
+      const reticle = document.getElementById('reticle-ring');
+      reticle.classList.add('recoil');
+      setTimeout(() => reticle.classList.remove('recoil'), 70);
+
+      // Judge the shot against where the target is RIGHT NOW (90ms grace covers tap latency)
+      const perfNow = performance.now();
+      let lock = computeLock(perfNow);
+      if (!lock && state.lastLock && perfNow - state.lastLockAt <= 90 &&
+          state.tracks.includes(state.lastLock.t) && perfNow - state.lastLock.t.seenAt <= LOCK_FRESH_MS) {
+        lock = state.lastLock;
+      }
+      if (!lock || !lock.t.matchedPlayer) {
+        setShotBanner(state.tracks.length ? 'MISS · OFF TARGET' : 'MISS · NO TARGET', 'info');
+        return;
+      }
+      const locked = { matchedPlayer: lock.t.matchedPlayer, isHeadshot: lock.isHeadshot };
+
+      const dmg = locked.isHeadshot ? Math.round(w.damage * 1.5 * 100) / 100 : w.damage;
+
+      if (state.isSolo) {
+        const bot = state.players['solo_bot'];
+        bot.hp = Math.max(0, Math.round((bot.hp - dmg) * 100) / 100);
+        triggerHitConfirm(bot.callsign, dmg, locked.isHeadshot);
+        if (bot.hp <= 0) {
+          AudioFX.ko();
+          setShotBanner('AI BOT ELIMINATED! RESPAWNING...', 'gold');
+          bot.hp = state.match.startHp;
+        }
+        return;
+      }
+
+      if (state.role === 'host') {
+        applyAuthoritativeHit(locked.matchedPlayer.id, state.clientId, dmg, locked.isHeadshot, state.weaponId);
+      } else {
+        publishJson('events', {
+          type: 'hit_claim',
+          shooterId: state.clientId,
+          targetId: locked.matchedPlayer.id,
+          damage: dmg,
+          isHeadshot: locked.isHeadshot,
+          weaponId: state.weaponId
+        });
+      }
+    }
+
+    function applyAuthoritativeHit(targetId, shooterId, damage, isHeadshot, weaponId) {
+      const t = state.players[targetId];
+      const s = state.players[shooterId];
+      if (!t || !t.alive || !s || !s.alive) return;
+      if (state.match.mode === 'tdm' && t.team === s.team) return;
+
+      // short per-weapon hit protection (a flat 1.2s made the SMG useless)
+      const now = Date.now();
+      if (t._immuneUntil && now < t._immuneUntil) return;
+      t._immuneUntil = now + ((WEAPONS[weaponId] || WEAPONS.pistol).iframeMs || 450);
+
+      s.hits++;
+      t.hp = Math.max(0, Math.round((t.hp - damage) * 100) / 100);
+      if (t.hp <= 0) { t.alive = false; s.kills++; }
+
+      if (shooterId === state.clientId) triggerHitConfirm(t.callsign, damage, isHeadshot);
+      if (targetId === state.clientId) onLocalDamaged(s.callsign, damage, isHeadshot, t.alive);
+
+      publishJson('events', {
+        type: 'hit_applied',
+        targetId, targetName: t.callsign,
+        shooterId, shooterName: s.callsign,
+        damage, isHeadshot, alive: t.alive
+      });
+
+      checkMatchVictory();
+      broadcastState();
+      updateHudTelemetry();
+    }
+
+    function triggerHitConfirm(targetName, dmg, isHeadshot) {
+      const hm = document.getElementById('hit-marker');
+      const path = document.getElementById('hit-marker-path');
+      path.setAttribute('stroke', isHeadshot ? '#ffb020' : '#ffffff');
+      hm.animate([
+        { opacity: 1, transform: 'translate(-50%, -50%) scale(0.8)' },
+        { opacity: 1, transform: 'translate(-50%, -50%) scale(1.18)', offset: 0.45 },
+        { opacity: 0, transform: 'translate(-50%, -50%) scale(1.32)' }
+      ], { duration: 240, easing: 'ease-out' });
+
+      if (isHeadshot) {
+        AudioFX.hitHead(); haptic([25, 25, 45]);
+        setShotBanner(`HEADSHOT 1.5x! ${targetName} (-${dmg})`, 'gold');
+      } else {
+        AudioFX.hitBody(); haptic(24);
+        setShotBanner(`HIT ${targetName}! (-${dmg} HP)`, 'ok');
+      }
+    }
+
+    function flashDamageVignette() {
+      const v = document.getElementById('damage-flash');
+      v.classList.remove('active'); void v.offsetWidth; v.classList.add('active');
+    }
+
+    function onLocalDamaged(shooterName, dmg, isHeadshot, stillAlive) {
+      flashDamageVignette();
+      updateHudTelemetry();
+      if (!stillAlive) {
+        stopAutoFire();
+        AudioFX.ko();
+        haptic([300, 100, 300, 100, 400]);
+        document.getElementById('elim-by-text').textContent = `Eliminated by ${shooterName}. Your gun is disabled.`;
+        const isHost = state.role === 'host';
+        document.getElementById('elim-host-actions').classList.toggle('hidden', !isHost);
+        document.getElementById('elim-guest-note').classList.toggle('hidden', isHost);
+        document.getElementById('overlay-eliminated').classList.remove('hidden');
+      } else {
+        AudioFX.damaged(); haptic([120, 40, 120]);
+        setShotBanner(`${isHeadshot ? 'HEADSHOT' : 'HIT'} BY ${shooterName} (-${dmg})`, 'err');
+      }
+    }
+
+    function checkMatchVictory() {
+      const all = Object.values(state.players);
+      if (all.length < 2) return;
+      const alive = all.filter(p => p.alive);
+
+      let winnerText = '';
+      if (state.match.mode === 'ffa') {
+        if (alive.length <= 1) winnerText = alive.length === 1 ? `WINNER: ${alive[0].callsign}` : 'DRAW';
+      } else {
+        const redAlive = alive.some(p => p.team === 'red');
+        const blueAlive = alive.some(p => p.team === 'blue');
+        if (!redAlive || !blueAlive) winnerText = redAlive ? 'RED TEAM WINS' : blueAlive ? 'BLUE TEAM WINS' : 'DRAW';
+      }
+
+      if (winnerText) {
+        state.match.status = 'ended';
+        state.match.winnerText = winnerText;
+        showVictoryOverlay(winnerText);
+      }
+    }
+
+    function showVictoryOverlay(winnerText) {
+      stopAutoFire();
+      document.getElementById('overlay-eliminated').classList.add('hidden');
+      document.getElementById('victory-title').textContent = winnerText || 'MATCH COMPLETE';
+
+      const sb = document.getElementById('victory-scoreboard');
+      sb.innerHTML = '';
+      const sorted = Object.values(state.players).sort((a, b) => b.kills - a.kills || b.hits - a.hits);
+      sorted.forEach(p => {
+        const acc = p.shots > 0 ? Math.round((p.hits / p.shots) * 100) : 0;
+        const row = document.createElement('div');
+        row.className = 'grid grid-cols-4 text-[11px] font-mono-num text-slate-200';
+        row.innerHTML = `
+          <span class="col-span-2 truncate font-bold">${p.callsign}</span>
+          <span class="text-right text-[#00f0ff]">${p.kills}</span>
+          <span class="text-right text-slate-400">${acc}%</span>
+        `;
+        sb.appendChild(row);
+      });
+
+      const isHost = state.role === 'host';
+      document.getElementById('victory-host-actions').classList.toggle('hidden', !isHost);
+      document.getElementById('victory-guest-note').classList.toggle('hidden', isHost);
+      document.getElementById('overlay-victory').classList.remove('hidden');
+    }
+
+    function stopAutoFire() {
+      if (state.autoFireTimer) { clearInterval(state.autoFireTimer); state.autoFireTimer = null; }
+      document.getElementById('btn-fire').classList.remove('firing');
+    }
+
+    async function acquireWakeLock() {
+      if ('wakeLock' in navigator) {
+        try { state.wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+      }
+    }
+
+    /* =======================================================================
+       11. INITIALIZATION & EVENT BINDING
+       ======================================================================= */
+    function renderHomeArmory() {
+      const grid = document.getElementById('home-armory-grid');
+      grid.innerHTML = '';
+      Object.values(WEAPONS).forEach(w => {
+        const card = document.createElement('div');
+        card.className = w.locked
+          ? 'p-2.5 rounded-xl bg-[#070a0f]/70 border border-slate-800/80 opacity-55'
+          : 'p-2.5 rounded-xl bg-[#070a0f] border border-[#00f0ff]/35';
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-[11px] font-extrabold text-white truncate">${w.name}</span>
+            ${w.locked ? '<span class="text-[9px] font-mono-num text-slate-500">LOCKED</span>' : '<span class="text-[9px] font-mono-num text-[#00f0ff]">ACTIVE</span>'}
+          </div>
+          <div class="text-[10px] font-mono-num text-slate-400 mt-1">${w.desc}</div>
+        `;
+        grid.appendChild(card);
+      });
+    }
+
+    window.addEventListener('load', () => {
+      document.getElementById('input-callsign').value = state.callsign;
+      renderHomeArmory();
+      renderOutfitSwatches();
+      autoProbeBrokers();
+
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = (params.get('room') || '').trim().toUpperCase();
+      if (roomParam.length === 5 && BROKERS[roomParam[0]]) {
+        document.getElementById('input-room-code').value = roomParam;
+        showToast(`Invite loaded for ${roomParam} — tap JOIN`, 'ok');
+      }
+
+      const fireBtn = document.getElementById('btn-fire');
+      fireBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        AudioFX.unlock();
+        fireBtn.classList.add('firing');
+        fireWeapon();
+        const w = WEAPONS[state.weaponId];
+        if (w.fireMode === 'auto' && !state.autoFireTimer) {
+          state.autoFireTimer = setInterval(() => {
+            if (state.ammo <= 0 || state.isReloading) { stopAutoFire(); return; }
+            fireWeapon();
+          }, w.fireRateMs);
+        }
+      });
+      window.addEventListener('pointerup', stopAutoFire);
+      window.addEventListener('pointercancel', stopAutoFire);
+      window.addEventListener('resize', resizeCanvases);
+
+      // Calibrated wrist-shake reload (> 22 m/s^2 linear jerk)
+      window.addEventListener('devicemotion', (e) => {
+        if (!state.shakeReloadEnabled || state.view !== 'hud') return;
+        const a = e.accelerationIncludingGravity;
+        if (!a || a.x === null) return;
+        const linearDelta = Math.abs(Math.hypot(a.x, a.y, a.z) - 9.81);
+        const now = Date.now();
+        if (linearDelta > 22 && now - state.lastShakeTs > 1500) {
+          state.lastShakeTs = now;
+          startReload();
+        }
+      });
+    });
+  </script>
+</body>
+</html>
